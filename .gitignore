@@ -28,7 +28,7 @@ reports/*.json
 output/
 
 # Database (cached by GitHub Actions between runs)
-data/
+/data/
 
 # OS
 .DS_Store
