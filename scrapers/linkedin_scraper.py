@@ -31,17 +31,12 @@ BANGALORE_GEO_ID = "105214831"
 MIN_SALARY_LPA = 12
 
 EASY_APPLY_QUERIES = [
-    "machine learning engineer",
     "AI engineer",
+    "machine learning engineer",
     "data scientist",
     "software engineer",
     "backend engineer",
-    "deep learning engineer",
-    "NLP engineer",
-    "computer vision engineer",
     "GenAI engineer",
-    "LLM engineer",
-    "ML engineer",
 ]
 
 LINKEDIN_HEADERS = {
@@ -79,7 +74,7 @@ class LinkedInEasyApplyScraper(BaseScraper):
                     if job.job_id not in seen_ids:
                         seen_ids.add(job.job_id)
                         all_jobs.append(job)
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(1.0)
             except Exception as e:
                 logger.warning(f"[linkedin] Query {repr(query)} failed: {e}")
                 continue

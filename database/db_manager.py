@@ -342,32 +342,50 @@ class DBManager:
     async def is_source_disabled(self, source_name: str) -> bool:
         """
         Check if a source is currently disabled and should be skipped.
-        FIX: uses proper datetime objects for comparison (not ISO string comparison,
-        which breaks across UTC-offset formats).
+        
+        PERMANENT FIX: Sources auto-recover after their retry window expires.
+        If retry_after is NULL or missing (legacy data), the source is immediately
+        re-enabled instead of staying permanently stuck.
         """
         now = datetime.now(timezone.utc)
         async with self._lock:
             db = await self.get_connection()
             db.row_factory = self._dict_factory
             async with db.execute(
-                'SELECT disabled, retry_after FROM source_health WHERE source_name = ?',
+                'SELECT disabled, retry_after, last_failure FROM source_health WHERE source_name = ?',
                 (source_name,)
             ) as cursor:
                 row = await cursor.fetchone()
 
             if row and row.get('disabled'):
                 retry_after_str = row.get('retry_after')
+                
+                # If retry_after is set, check if the window is still active
                 if retry_after_str:
                     try:
                         retry_after_dt = datetime.fromisoformat(retry_after_str)
-                        # Make timezone-aware if naive
                         if retry_after_dt.tzinfo is None:
                             retry_after_dt = retry_after_dt.replace(tzinfo=timezone.utc)
                         if now < retry_after_dt:
                             return True
                     except (ValueError, TypeError):
-                        pass
-                # Retry window expired — re-enable
+                        pass  # Malformed — fall through to re-enable
+                else:
+                    # PERMANENT FIX: retry_after is NULL (legacy disabled records).
+                    # Auto-recover if last_failure is older than 24 hours.
+                    last_failure_str = row.get('last_failure')
+                    if last_failure_str:
+                        try:
+                            last_failure_dt = datetime.fromisoformat(last_failure_str)
+                            if last_failure_dt.tzinfo is None:
+                                last_failure_dt = last_failure_dt.replace(tzinfo=timezone.utc)
+                            if (now - last_failure_dt).total_seconds() < 86400:  # 24 hours
+                                return True
+                        except (ValueError, TypeError):
+                            pass  # Malformed — fall through to re-enable
+                
+                # Retry window expired or missing — re-enable the source
+                logger.info(f"♻️  Auto-recovering disabled source '{source_name}' — retry window expired")
                 await db.execute(
                     'UPDATE source_health SET disabled = 0, consecutive_failures = 0, retry_after = NULL WHERE source_name = ?',
                     (source_name,)
@@ -376,6 +394,36 @@ class DBManager:
                 return False
         return False
 
+
+    async def reset_stale_disabled_sources(self, max_age_hours: int = 24) -> int:
+        """
+        PERMANENT FIX: On pipeline startup, bulk re-enable any source whose
+        retry_after has expired OR whose retry_after is NULL (legacy stuck records).
+        Returns the number of sources re-enabled.
+        """
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(hours=max_age_hours)).isoformat()
+
+        async with self._lock:
+            db = await self.get_connection()
+            # Re-enable sources where:
+            # 1. retry_after has expired (retry_after < now), OR
+            # 2. retry_after is NULL AND last_failure is older than max_age_hours
+            cursor = await db.execute('''
+                UPDATE source_health 
+                SET disabled = 0, consecutive_failures = 0, retry_after = NULL 
+                WHERE disabled = 1 AND (
+                    (retry_after IS NOT NULL AND retry_after < ?) OR
+                    (retry_after IS NULL AND (last_failure IS NULL OR last_failure < ?))
+                )
+            ''', (now.isoformat(), cutoff))
+            count = cursor.rowcount
+            await db.commit()
+
+        if count:
+            logger.info(f"♻️  Bulk re-enabled {count} stale disabled sources (older than {max_age_hours}h)")
+        return count
 
     async def prune_old_jobs(self, days: int = 90) -> int:
         """Delete job records, notifications, and workflow telemetry older than `days` days to keep the DB lean.

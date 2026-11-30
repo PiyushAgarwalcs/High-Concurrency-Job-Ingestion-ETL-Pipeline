@@ -2,14 +2,16 @@
 Generic career page scraper for companies with custom ATS (not Greenhouse/Lever/etc).
 Fully async, works with the V2 ScraperManager.
 
-Strategy:
-1. Fetch the career page HTML
-2. Extract all <a> links whose text matches AI/ML/SWE title keywords
-3. Fall back to structured card selectors (div/li/article with job-related class names)
-4. Filter to Bangalore / India / Remote locations only
-5. Return JobListings — location & role filtering happens in FilterEngine
+Strategy (in priority order):
+1. Extract structured job data from JSON-LD (schema.org JobPosting) embedded in the page
+2. Extract jobs from inline JSON data blobs (React/Next.js __NEXT_DATA__, etc.)
+3. Extract all <a> links whose text matches AI/ML/SWE title keywords
+4. Fall back to structured card selectors (div/li/article with job-related class names)
+5. Filter to India / Bangalore / Remote locations only
+6. Return JobListings — location & role filtering happens in FilterEngine
 """
 
+import json
 import logging
 import re
 from typing import Any, Dict, List, Optional
@@ -37,6 +39,12 @@ CARD_SELECTORS = [
     ("tr",      re.compile(r"job|position|opening|career|role", re.I)),
 ]
 
+# Pattern to find JSON data blobs commonly embedded by React/Next.js frameworks
+_NEXT_DATA_RE = re.compile(
+    r'<script\s+id="__NEXT_DATA__"\s+type="application/json"[^>]*>(.*?)</script>',
+    re.DOTALL | re.IGNORECASE,
+)
+
 
 class CustomCareerScraper(BaseScraper):
     """Async scraper for companies whose career pages use a bespoke/unknown ATS."""
@@ -60,15 +68,148 @@ class CustomCareerScraper(BaseScraper):
 
         try:
             soup = BeautifulSoup(html, "lxml")
+
+            # Strategy 1: JSON-LD structured data (highest quality)
+            jsonld_jobs = self._extract_from_jsonld(soup, career_url, company_config, seen_urls)
+            if jsonld_jobs:
+                jobs.extend(jsonld_jobs)
+                logger.info(f"[custom] {company_name}: {len(jsonld_jobs)} jobs from JSON-LD")
+
+            # Strategy 2: Next.js / React embedded JSON data
+            nextdata_jobs = self._extract_from_nextdata(html, career_url, company_config, seen_urls)
+            if nextdata_jobs:
+                jobs.extend(nextdata_jobs)
+                logger.info(f"[custom] {company_name}: {len(nextdata_jobs)} jobs from embedded JSON")
+
+            # Strategy 3: Anchor tag scan
             jobs.extend(self._extract_from_links(soup, career_url, company_config, seen_urls))
+
+            # Strategy 4: Card/row scan
             jobs.extend(self._extract_from_cards(soup, career_url, company_config, seen_urls))
+
         except Exception as e:
             logger.warning(f"[custom] Parse error for {company_name}: {e}")
 
-        logger.info(f"[custom] {company_name}: {len(jobs)} relevant jobs")
+        logger.info(f"[custom] {company_name}: {len(jobs)} relevant jobs total")
         return jobs
 
-    # ── Strategy 1: anchor tag scan ──────────────────────────────────────────
+    # ── Strategy 1: JSON-LD (schema.org JobPosting) ──────────────────────────
+
+    def _extract_from_jsonld(
+        self, soup: BeautifulSoup, base_url: str, cfg: Dict, seen: set,
+    ) -> List[JobListing]:
+        """Extract jobs from <script type='application/ld+json'> blocks."""
+        results = []
+        for script in soup.find_all("script", type="application/ld+json"):
+            try:
+                data = json.loads(script.string or "")
+            except (json.JSONDecodeError, TypeError):
+                continue
+
+            postings = []
+            if isinstance(data, dict):
+                if data.get("@type") == "JobPosting":
+                    postings.append(data)
+                elif isinstance(data.get("@graph"), list):
+                    postings.extend(
+                        item for item in data["@graph"]
+                        if isinstance(item, dict) and item.get("@type") == "JobPosting"
+                    )
+            elif isinstance(data, list):
+                postings.extend(
+                    item for item in data
+                    if isinstance(item, dict) and item.get("@type") == "JobPosting"
+                )
+
+            for posting in postings:
+                title = posting.get("title", "") or posting.get("name", "")
+                url = posting.get("url", "") or posting.get("sameAs", "")
+                if not url:
+                    url = base_url
+                if url in seen or not title:
+                    continue
+                seen.add(url)
+
+                loc = ""
+                job_loc = posting.get("jobLocation")
+                if isinstance(job_loc, dict):
+                    addr = job_loc.get("address", {})
+                    if isinstance(addr, dict):
+                        loc = addr.get("addressLocality", "") or addr.get("addressRegion", "")
+                elif isinstance(job_loc, list):
+                    parts = []
+                    for jl in job_loc:
+                        if isinstance(jl, dict):
+                            addr = jl.get("address", {})
+                            if isinstance(addr, dict):
+                                parts.append(addr.get("addressLocality", ""))
+                    loc = ", ".join(p for p in parts if p)
+
+                job = self._make_job(title, loc or "India", url, cfg)
+                if job:
+                    results.append(job)
+
+        return results
+
+    # ── Strategy 2: Embedded framework JSON ──────────────────────────────────
+
+    def _extract_from_nextdata(
+        self, html: str, base_url: str, cfg: Dict, seen: set,
+    ) -> List[JobListing]:
+        """Extract jobs from __NEXT_DATA__ or similar embedded JSON."""
+        results = []
+        kws = [k.lower() for k in ATS_TITLE_KEYWORDS]
+
+        m = _NEXT_DATA_RE.search(html)
+        if not m:
+            return results
+
+        try:
+            data = json.loads(m.group(1))
+        except (json.JSONDecodeError, TypeError):
+            return results
+
+        # Walk the JSON tree looking for job-like objects
+        self._walk_json_for_jobs(data, base_url, cfg, seen, kws, results, depth=0)
+        return results
+
+    def _walk_json_for_jobs(
+        self, obj, base_url: str, cfg: Dict, seen: set,
+        kws: List[str], results: List[JobListing], depth: int,
+    ):
+        """Recursively search JSON for objects that look like job postings."""
+        if depth > 15:
+            return
+        if isinstance(obj, dict):
+            # Heuristic: dict has a 'title' and either 'url' or 'slug' or 'id'
+            title = obj.get("title", "") or obj.get("name", "")
+            url = obj.get("url", "") or obj.get("apply_url", "") or obj.get("applyUrl", "")
+            slug = obj.get("slug", "") or obj.get("id", "")
+
+            if title and isinstance(title, str) and len(title) > 3:
+                title_lower = title.lower()
+                if any(kw in title_lower for kw in kws):
+                    if not url and slug:
+                        url = urljoin(base_url + "/", str(slug))
+                    if not url:
+                        url = base_url
+                    if url not in seen:
+                        seen.add(url)
+                        loc = obj.get("location", "") or obj.get("locationName", "") or "India"
+                        if isinstance(loc, dict):
+                            loc = loc.get("name", "") or loc.get("city", "") or "India"
+                        job = self._make_job(title, str(loc), url, cfg)
+                        if job:
+                            results.append(job)
+
+            for v in obj.values():
+                self._walk_json_for_jobs(v, base_url, cfg, seen, kws, results, depth + 1)
+
+        elif isinstance(obj, list):
+            for item in obj:
+                self._walk_json_for_jobs(item, base_url, cfg, seen, kws, results, depth + 1)
+
+    # ── Strategy 3: anchor tag scan ──────────────────────────────────────────
 
     def _extract_from_links(
         self,
@@ -101,7 +242,7 @@ class CustomCareerScraper(BaseScraper):
 
         return results
 
-    # ── Strategy 2: card/row scan ─────────────────────────────────────────────
+    # ── Strategy 4: card/row scan ─────────────────────────────────────────────
 
     def _extract_from_cards(
         self,
@@ -146,12 +287,10 @@ class CustomCareerScraper(BaseScraper):
 
     def _find_nearby_location(self, elem) -> Optional[str]:
         """Look for a location string near the element (siblings, parent text)."""
-        # Check the element's own text and its parent's text for location tokens
         for text in [elem.get_text(" ", strip=True),
                      elem.parent.get_text(" ", strip=True) if elem.parent else ""]:
             m = INDIA_LOCATION_TOKENS.search(text)
             if m:
-                # Return a short window around the match
                 start = max(0, m.start() - 5)
                 end = min(len(text), m.end() + 30)
                 return text[start:end].strip()

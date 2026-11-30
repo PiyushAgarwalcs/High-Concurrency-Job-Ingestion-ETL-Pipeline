@@ -141,11 +141,11 @@
     },
     {
         "name": "LinkedIn Software Engineering",
-        "career_url": "https://www.linkedin.com/jobs/search?keywords=Software%20Engineer&location=Bangalore%20Urban%2C%20Karnataka%2C%20India&geoId=105214831&trk=public_jobs_jobs-search-bar_search-submit&position=1&pageNum=0&f_TPR=r86400&f_E=1%2C2",
+        "career_url": "https://www.linkedin.com/jobs/search?keywords=Software%20Engineer&location=Bangalore%20Urban%2C%20Karnataka%20India&geoId=105214831&trk=public_jobs_jobs-search-bar_search-submit&position=1&pageNum=0&f_TPR=r86400&f_E=1%2C2",
         "ats": "linkedin",
         "ats_url": "",
         "priority": false,
-        "enabled": true,
+        "enabled": false,
         "bangalore": true,
         "category": "Aggregator"
     },
@@ -155,7 +155,7 @@
         "ats": "linkedin",
         "ats_url": "",
         "priority": false,
-        "enabled": true,
+        "enabled": false,
         "bangalore": true,
         "category": "Aggregator"
     },
@@ -165,7 +165,7 @@
         "ats": "linkedin",
         "ats_url": "",
         "priority": false,
-        "enabled": true,
+        "enabled": false,
         "bangalore": true,
         "category": "Aggregator"
     },

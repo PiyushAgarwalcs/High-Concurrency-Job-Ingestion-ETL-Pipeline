@@ -19,6 +19,7 @@ from config.settings import (
     CIRCUIT_BREAKER_FAILURES,
     CIRCUIT_BREAKER_COOLDOWN,
     COMPANIES_LIST,
+    REQUEST_TIMEOUT,
 )
 from database.db_manager import DBManager
 from core.validator import CompanyValidator
@@ -312,7 +313,7 @@ class ScraperManager:
         global_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
         ssl_ctx = ssl.create_default_context(cafile=certifi.where())
         connector = aiohttp.TCPConnector(ssl=ssl_ctx, limit=MAX_CONCURRENT_REQUESTS)
-        timeout = aiohttp.ClientTimeout(total=30, connect=10)
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT, connect=5)
 
         async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
             tasks = [

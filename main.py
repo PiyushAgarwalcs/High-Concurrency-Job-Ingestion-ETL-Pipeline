@@ -118,6 +118,13 @@ async def async_main(args: argparse.Namespace) -> int:
         known_job_ids = await db_manager.get_all_job_ids()
         logger.info(f"   Historical known listings: {len(known_job_ids)}")
 
+        # PERMANENT FIX: Re-enable sources stuck in disabled state from previous runs.
+        # This ensures stale circuit-breaker trips (e.g. from months-old failures)
+        # don't permanently block sources from being retried.
+        recovered = await db_manager.reset_stale_disabled_sources(max_age_hours=24)
+        if recovered:
+            logger.info(f"   ♻️  Auto-recovered {recovered} previously disabled sources")
+
         # Prune old state to keep dedup queries fast and DB lean
         pruned_jobs = await db_manager.prune_old_jobs(days=RETENTION_DAYS)
         pruned_fps = state_ledger.prune_old_fingerprints(days=RETENTION_DAYS)

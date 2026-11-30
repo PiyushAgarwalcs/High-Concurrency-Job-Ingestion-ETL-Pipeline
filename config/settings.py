@@ -61,12 +61,12 @@ TELEGRAM_API_URL = "https://api.telegram.org/bot{token}/sendMessage"
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 
 # ─── Scraping & RequestGuard Concurrency Configuration ─────────────────────────
-REQUEST_TIMEOUT = 20          # Maximum request timeout in seconds (reduced from 30)
-RETRY_ATTEMPTS = 2            # Retry up to 2 times on transient failures (reduced from 3)
-RETRY_DELAY = 1               # Base backoff delay in seconds (reduced from 2)
-MAX_CONCURRENT_REQUESTS = 50  # Global concurrency limit across all domains (increased from 30)
+REQUEST_TIMEOUT = 10          # Maximum request timeout in seconds (fast fail for dead hosts)
+RETRY_ATTEMPTS = 1            # Single attempt per cycle; cron runs periodically anyway
+RETRY_DELAY = 1               # Base backoff delay in seconds
+MAX_CONCURRENT_REQUESTS = 50  # Global concurrency limit across all domains
 PER_HOST_CONCURRENCY = 5      # Maximum concurrent requests per specific domain
-VALIDATION_TIMEOUT = 12       # Maximum timeout for career page validation (seconds)
+VALIDATION_TIMEOUT = 6        # Maximum timeout for career page validation (seconds)
 
 # ─── RequestGuard Circuit Breaker Thresholds ───────────────────────────────────
 CIRCUIT_BREAKER_FAILURES = 3   # Consecutive failures to trip breaker
